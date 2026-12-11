@@ -6,6 +6,20 @@ _git_checkout()
   second_command=${COMP_WORDS[1]}
   third_command=${COMP_WORDS[2]}
 
+  # `git <Tab>`: pick a command, with its man page as the preview.
+  if [ $COMP_CWORD -eq 1 ]; then
+    local results="$(__git_command_pick "$cur")"
+    printf '\e[5n';
+    if [ -z "$results" ]; then
+      # Nothing picked: keep what was typed, without a space and without falling back to
+      # filenames (two matches that differ only by a trailing space; see bash_completion.d/ollama).
+      COMPREPLY=( "$cur" "$cur " )
+    else
+      COMPREPLY=( "$results" )
+    fi
+    return
+  fi
+
   case ${second_command} in
     co)
       branches=$(git branch --list | sed 's/*/ /')
@@ -21,9 +35,27 @@ _git_checkout()
         printf '\e[5n';
         COMPREPLY=( $(compgen -W "${results}")  )
       else
-        local results="$(git branch | sed 's/^[\* ] //g' | fzf --height 40% --reverse)"
+        # Branches, marked with the worktree each one is checked out in. Picking one that
+        # lives in another worktree takes you there (see the git() function below).
+        local results="$(command git for-each-ref refs/heads --format='%(refname:short)	%(worktreepath)' \
+          | awk -F'\t' -v here="$(command git rev-parse --show-toplevel)" \
+              '{ printf "%-40s %s\n", $1, ($2 == "" ? "" : ($2 == here ? "(here)" : "→ " $2)) }' \
+          | fzf --height 40% --reverse | awk '{ print $1 }')"
         printf '\e[5n';
         COMPREPLY=( $(compgen -W "${results}")  )
+      fi
+      ;;
+    worktree)
+      if [ $COMP_CWORD -eq 2 ]; then
+        COMPREPLY=( $(compgen -W "add list remove move lock unlock prune repair" -- $cur) )
+      else
+        case ${third_command} in
+          remove|move|lock|unlock|repair)
+            local results="$(__git_worktree_pick "$cur")"
+            printf '\e[5n';
+            COMPREPLY=( $(compgen -W "${results}") )
+            ;;
+        esac
       fi
       ;;
     add)
@@ -58,3 +90,58 @@ _git_checkout()
 }
 
 complete -o default -F _git_checkout git
+
+# Pick a git command with fzf: git's own commands with their descriptions, then your git-*
+# scripts and your aliases. $1 is the query; with a query that matches only one command,
+# fzf picks it without showing the list.
+#
+# The preview only reads: the man page, an alias's expansion (plus its command's man page),
+# or a script's source. It never runs the command with -h, since scripts and `!` aliases
+# like `dm` would ignore -h and run for real.
+__git_command_pick()
+{
+  local preview='
+    c={1}
+    a=$(git config --get alias.{1})
+    if [ -n "$a" ]; then printf "alias: git %s = %s\n\n" {1} "$a"; c=${a%% *}; fi
+    if man -w "git-$c" >/dev/null 2>&1; then MANWIDTH=$FZF_PREVIEW_COLUMNS man "git-$c" 2>/dev/null | col -bx
+    elif p=$(command -v "git-$c"); then echo "$p"; echo; cat "$p"; fi'
+
+  command git help -a 2>/dev/null \
+    | awk '
+        /^[^ ]/ { section = $0; next }
+        /^   / {
+          if (section ~ /^External/) printf "%-23s (git-%s script)\n", $1, $1
+          else if (section ~ /^Command aliases/) { name = $1; sub(/^ +[^ ]+ +/, ""); printf "%-23s alias: %s\n", name, $0 }
+          else print substr($0, 4)
+        }' \
+    | fzf --height 40% --reverse --select-1 --exit-0 --nth=1 --query="$1" \
+        --preview "$preview" --preview-window=right:60%:wrap \
+    | awk '{ print $1 }'
+}
+
+# Pick one of this repo's worktrees with fzf and print its path. With a query that
+# matches only one worktree, fzf picks it without showing the list.
+__git_worktree_pick()
+{
+  command git worktree list | fzf --height 40% --reverse --select-1 --query="$1" | awk '{ print $1 }'
+}
+
+# `git checkout <branch>` for a branch that is checked out in another worktree
+# goes to that worktree instead of failing. Everything else is passed to git unchanged.
+git()
+{
+  case "$1" in
+    checkout|co|switch)
+      if [ $# -eq 2 ]; then
+        local dir
+        dir="$(command git for-each-ref --format='%(worktreepath)' "refs/heads/$2" 2>/dev/null)"
+        if [ -n "$dir" ] && [ "$dir" != "$(command git rev-parse --show-toplevel 2>/dev/null)" ]; then
+          cd "$dir" && echo "Switched to worktree $dir"
+          return
+        fi
+      fi
+      ;;
+  esac
+  command git "$@"
+}
