@@ -1,76 +1,158 @@
+# Tab completion for docker, in the same style as the ollama one here.
+#
+# Tab where a container or image goes opens fzf over them: container logs or image history
+# as the preview. What you have typed so far is the fzf query, and a query that matches only
+# one completes it without opening the picker. In fzf, Tab picks several where docker takes
+# several.
+#
+#   docker <Tab>                               subcommands
+#   docker exec|attach|top <Tab>               running containers
+#   docker kill|stop <Tab>                     running containers, several
+#   docker logs|inspect|diff <Tab>             all containers, stopped ones too
+#   docker rm|restart <Tab>                    all containers, several
+#   docker start <Tab>                         stopped containers, several
+#   docker cp <Tab>                            all containers, as `name:` ready for the path
+#                                              (start the word with . / or ~ for local files)
+#   docker run|create <Tab>                    images
+#   docker rmi <Tab>                           images, untagged ones too, several
+#   docker <cmd> --<Tab>                       that command's flags
+#
+# Anywhere else Tab falls back to filenames, e.g. `docker run -v <Tab>`, or after the image.
 
-_docker_completion() {
+# fzf over lines on stdin, matching on the first two columns; prints the first column of the
+# picked line(s), or the second (the ID) for an untagged image.
+# $1: query, $2: preview command, rest: extra fzf flags.
+__docker_fzf()
+{
+  local query=$1 preview=$2
+  shift 2
+  fzf --height 40% --reverse --select-1 --exit-0 --nth=1,2 --query="$query" \
+    --preview "$preview" --preview-window=right:60%:wrap "$@" \
+    | awk '{ print ($1 ~ /^<none>/ ? $2 : $1) }'
+}
 
-  local cur second_command
+# $1: query, $2: docker ps options, rest: extra fzf flags
+__docker_pick_container()
+{
+  local query=$1 options=$2
+  shift 2
+  docker ps $options --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' 2>/dev/null \
+    | __docker_fzf "$query" 'docker logs --tail 100 {1} 2>&1' --header-lines=1 "$@"
+}
 
-  cur=${COMP_WORDS[COMP_CWORD]}
-  second_command=${COMP_WORDS[1]}
+# $1: query, $2: "all" to include untagged images, rest: extra fzf flags
+__docker_pick_image()
+{
+  local query=$1 all=$2
+  shift 2
+  docker images --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.CreatedSince}}\t{{.Size}}' 2>/dev/null \
+    | if [[ $all == all ]]; then cat; else grep -v '<none>'; fi \
+    | __docker_fzf "$query" 'docker history {2}' --header-lines=1 "$@"
+}
 
-  case ${second_command} in
-    rm)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    exec)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    cp)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    diff)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    attach)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    inspect)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    kill)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    stop)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    logs)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    top)
-      local results="$(docker ps --format "table {{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Command}}" | tail -n +2 | fzf --height 20% --reverse | awk '{ print $2 }')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    run)
-      local results="$(docker images | grep -v '<none>' | tail -n +2 | fzf --height 20% --reverse | tr -s ' ' | cut -d ' ' -f 1,2 | sed 's! !:!')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-    rmi)
-      local results="$(docker images | grep -v '<none>' | tail -n +2 | fzf --height 20% --reverse | tr -s ' ' | cut -d ' ' -f 1,2 | sed 's! !:!')"
-      printf '\e[5n';
-      COMPREPLY=( $(compgen -W "${results}")  )
-      ;;
-  esac
+# The flags of `docker $1` (or docker's own options, with no $1) that take a value,
+# e.g. "-v --volume -p --publish ...". In --help those are followed by a type: "--volume list".
+__docker_value_flags()
+{
+  docker $1 --help 2>/dev/null \
+    | sed -nE 's/^ +((-[a-zA-Z], )?--[a-z0-9-]+) [a-z][a-z0-9]*( .*)?$/\1/p' | tr ',\n' '  '
+}
 
+_docker_completion()
+{
+  # Split the line up to the cursor on whitespace ourselves: COMP_WORDS also splits
+  # on ':', which breaks image names like postgres:16-alpine into three words.
+  local line=${COMP_LINE:0:COMP_POINT}
+  local -a words
+  read -r -a words <<< "$line"
 
+  local cur=""
+  if [[ $line != *[[:space:]] ]]; then
+    cur=${words[${#words[@]}-1]}
+    words=( "${words[@]:0:${#words[@]}-1}" )
+  fi
 
+  # The subcommand is the first word that isn't a flag or a flag's value; nargs counts the
+  # arguments after it. Flags that take a value (-v x:y, --network n) take the next word with them.
+  local sub="" nargs=0 skip=0 value_flags="" w
+  [[ ${words[1]} == -* ]] && value_flags=" $(__docker_value_flags) "
+  for w in "${words[@]:1}"; do
+    if (( skip )); then skip=0; continue; fi
+    if [[ $w == -* ]]; then
+      [[ $w != *=* && $value_flags == *" $w "* ]] && skip=1
+      continue
+    fi
+    if [[ -z $sub ]]; then
+      sub=$w
+      value_flags=" $(__docker_value_flags "$sub") "
+    else
+      nargs=$((nargs + 1))
+    fi
+  done
+  (( skip )) && return   # the word is a flag's value, e.g. after -v: filenames
+
+  if [[ $cur == -* ]]; then
+    local flags="$(docker $sub --help 2>/dev/null | grep -oE -- '--[a-z][a-z0-9-]*' | sort -u)"
+    COMPREPLY=( $(compgen -W "${flags}" -- "$cur") )
+    return
+  fi
+
+  local results suffix=""
+  if [[ -z $sub ]]; then
+    results="$(docker --help | awk '/^  [a-z]/ { sub(/\* /, "  "); print }' \
+      | __docker_fzf "$cur" 'docker {1} --help' --nth=1)"
+  else
+    case ${sub} in
+      kill|stop)  results="$(__docker_pick_container "$cur" '' --multi)" ;;
+      rm|restart) results="$(__docker_pick_container "$cur" -a --multi)" ;;
+      start)      results="$(__docker_pick_container "$cur" '-a --filter status=exited --filter status=created' --multi)" ;;
+      rmi)        results="$(__docker_pick_image "$cur" all --multi)" ;;
+      exec|attach|top|logs|inspect|diff|run|create|cp)
+        [[ $nargs -eq 0 || ( $sub == cp && $nargs -eq 1 ) ]] || return
+        case ${sub} in
+          exec|attach|top)   results="$(__docker_pick_container "$cur" '')" ;;
+          logs|inspect|diff) results="$(__docker_pick_container "$cur" -a)" ;;
+          run|create)        results="$(__docker_pick_image "$cur" '')" ;;
+          cp)
+            # Either side can be a container. Local paths start with . / or ~, and after the
+            # container's ':' comes a path inside it, which can't be completed from here.
+            [[ $cur == [./~]* ]] && return
+            if [[ $cur != *:* ]]; then
+              results="$(__docker_pick_container "$cur" -a)"
+              suffix=":"
+            fi
+            ;;
+        esac
+        ;;
+      *)
+        return
+        ;;
+    esac
+  fi
+  printf '\e[5n';
+
+  # Nothing picked (Esc, or no match): keep what was typed. An empty reply would fall back
+  # to filenames and a single match would add a space, so give two that differ only by a
+  # trailing space: readline then inserts nothing. (Bash 3.2 has no compopt -o nospace.)
+  if [[ -z $results ]]; then
+    COMPREPLY=( "${cur##*:}" "${cur##*:} " )
+    return
+  fi
+
+  # Readline only replaces the text after the last ':' in the word, so drop what's before it.
+  local prefix=""
+  if [[ $COMP_WORDBREAKS == *:* && $cur == *:* ]]; then
+    prefix=${cur%:*}:
+  fi
+  results=${results#"$prefix"}
+
+  # One match, even when several were picked, so readline inserts them all. For `cp` the
+  # same trick as above leaves the cursor right after `name:`, with no space.
+  results="$(echo $results)$suffix"
+  if [[ -n $suffix ]]; then
+    COMPREPLY=( "$results" "$results " )
+  else
+    COMPREPLY=( "$results" )
+  fi
 }
 complete -o default -F _docker_completion docker
-
