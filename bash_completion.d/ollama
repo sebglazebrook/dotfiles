@@ -1,0 +1,110 @@
+# Tab completion for the ollama CLI, in the style of the docker/git ones here.
+#
+# Tab where a model goes opens fzf over your models, with `ollama show` as the preview.
+# What you have typed so far is the fzf query, and a query that matches only one model
+# completes it without opening the picker.
+#
+#   ollama <Tab>                         subcommands
+#   ollama run|show|push|pull|cp <Tab>   installed models (pull on one updates it)
+#   ollama rm <Tab>                      installed models, Tab in fzf to pick several
+#   ollama stop <Tab>                    running models
+#   ollama launch <Tab>                  integrations
+#   ollama launch claude --model <Tab>   installed models
+#   ollama <cmd> --<Tab>                 that command's flags
+#
+# Anywhere else Tab falls back to filenames.
+
+# fzf over lines on stdin, matching on the first column only; prints the first column
+# of the picked line(s). $1: query, $2: preview command, rest: extra fzf flags.
+__ollama_fzf()
+{
+  local query=$1 preview=$2
+  shift 2
+  fzf --height 40% --reverse --select-1 --exit-0 --nth=1 --query="$query" \
+    --preview "$preview" --preview-window=right:60%:wrap "$@" | awk '{ print $1 }'
+}
+
+# $1: query, rest: extra fzf flags
+__ollama_pick_model()
+{
+  local query=$1
+  shift
+  ollama list 2>/dev/null | tail -n +2 | __ollama_fzf "$query" 'ollama show {1}' "$@"
+}
+
+_ollama_completion()
+{
+  # Split the line up to the cursor on whitespace ourselves: COMP_WORDS also splits
+  # on ':', which breaks model names like qwen3:8b into three words.
+  local line=${COMP_LINE:0:COMP_POINT}
+  local -a words
+  read -r -a words <<< "$line"
+
+  local cur=""
+  if [[ $line != *[[:space:]] ]]; then
+    cur=${words[${#words[@]}-1]}
+    words=( "${words[@]:0:${#words[@]}-1}" )
+  fi
+  local prev=${words[${#words[@]}-1]}
+
+  # The subcommand is the first word that isn't a flag; nargs counts the arguments after it.
+  local sub="" nargs=0 w
+  for w in "${words[@]:1}"; do
+    [[ $w == -* ]] && continue
+    if [[ -z $sub ]]; then sub=$w; else nargs=$((nargs + 1)); fi
+  done
+
+  if [[ $cur == -* ]]; then
+    local flags="$(ollama $sub --help 2>/dev/null | grep -oE -- '--[a-z][a-z-]*' | sort -u)"
+    COMPREPLY=( $(compgen -W "${flags}" -- "$cur") )
+    return
+  fi
+
+  local results
+  if [[ -z $sub || ( $sub == help && $nargs -eq 0 ) ]]; then
+    results="$(ollama --help | awk '/^Available Commands:/ { f = 1; next } /^$/ { f = 0 } f' \
+      | __ollama_fzf "$cur" 'ollama {1} --help')"
+  elif [[ $sub == launch && ( $prev == --model || $prev == -m ) ]]; then
+    results="$(__ollama_pick_model "$cur")"
+  elif [[ $sub == rm ]]; then
+    results="$(__ollama_pick_model "$cur" --multi)"
+  elif [[ $nargs -eq 0 ]]; then
+    case ${sub} in
+      run|show|push|pull|cp)
+        results="$(__ollama_pick_model "$cur")"
+        ;;
+      stop)
+        results="$(ollama ps 2>/dev/null | tail -n +2 | __ollama_fzf "$cur" 'ollama show {1}')"
+        ;;
+      launch)
+        results="$(ollama launch --help | awk '/^Supported integrations:/ { f = 1; next } /^$/ { f = 0 } f' \
+          | __ollama_fzf "$cur" 'ollama launch --help')"
+        ;;
+      *)
+        return
+        ;;
+    esac
+  else
+    return
+  fi
+  printf '\e[5n';
+
+  # Nothing picked (Esc, or no match): keep what was typed. An empty reply would fall back
+  # to filenames and a single match would add a space, so give two that differ only by a
+  # trailing space: readline then inserts nothing. (Bash 3.2 has no compopt -o nospace.)
+  if [[ -z $results ]]; then
+    COMPREPLY=( "${cur##*:}" "${cur##*:} " )
+    return
+  fi
+
+  # Readline only replaces the text after the last ':' in the word, so drop what's before it.
+  local prefix=""
+  if [[ $COMP_WORDBREAKS == *:* && $cur == *:* ]]; then
+    prefix=${cur%:*}:
+  fi
+  results=${results#"$prefix"}
+
+  # One match, even when several models were picked, so readline inserts them all.
+  COMPREPLY=( "$(echo $results)" )
+}
+complete -o default -F _ollama_completion ollama
